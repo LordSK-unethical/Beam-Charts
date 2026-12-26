@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { createChart, CandlestickSeries, HistogramSeries, ColorType } from 'lightweight-charts';
+import { createChart, CandlestickSeries, HistogramSeries, ColorType, createSeriesMarkers } from 'lightweight-charts';
 import { readParquetFile, detectColumns, rowsToTicks, detectTradeColumns, rowsToTrades, resampleBars } from './lib/parquet.js';
 import './index.css';
 
@@ -19,6 +19,7 @@ export default function App() {
   const containerRef = useRef(null);
   const candleRef = useRef(null);
   const volumeRef = useRef(null);
+  const markersRef = useRef(null);
   const [marketRows, setMarketRows] = useState([]);
   const [tradeRows, setTradeRows] = useState([]);
   const [timeframe, setTimeframe] = useState(5);
@@ -57,6 +58,7 @@ export default function App() {
     chartRef.current = chart;
     candleRef.current = candle;
     volumeRef.current = volume;
+    markersRef.current = createSeriesMarkers(candle, []);
 
     const ro = new ResizeObserver(() => {
       chart.applyOptions({ width: containerRef.current.clientWidth, height: containerRef.current.clientHeight });
@@ -80,11 +82,26 @@ export default function App() {
     candle.setData(cData);
     volume.setData(vData);
 
+    // Snap marker times to the nearest available bar time so markers always render
+    // even when the selected timeframe differs from the trade timestamps.
+    const barTimes = bars.map(b => b.time);
+    const snap = (t) => {
+      if (!barTimes.length) return t;
+      // binary search for nearest
+      let lo = 0, hi = barTimes.length - 1;
+      if (t <= barTimes[0]) return barTimes[0];
+      if (t >= barTimes[hi]) return barTimes[hi];
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (barTimes[mid] <= t) lo = mid; else hi = mid;
+      }
+      return (t - barTimes[lo] <= barTimes[hi] - t) ? barTimes[lo] : barTimes[hi];
+    };
     const markers = [];
     for (const tr of tradeRows) {
       if (tr.entryTime != null) {
         markers.push({
-          time: tr.entryTime,
+          time: snap(tr.entryTime),
           position: tr.side === 'long' ? 'belowBar' : 'aboveBar',
           color: tr.side === 'long' ? '#26a69a' : '#ef5350',
           shape: tr.side === 'long' ? 'arrowUp' : 'arrowDown',
@@ -93,7 +110,7 @@ export default function App() {
       }
       if (tr.exitTime != null) {
         markers.push({
-          time: tr.exitTime,
+          time: snap(tr.exitTime),
           position: tr.side === 'long' ? 'aboveBar' : 'belowBar',
           color: '#ff9800',
           shape: 'circle',
@@ -101,8 +118,16 @@ export default function App() {
         });
       }
     }
-    markers.sort((a,b)=>a.time-b.time);
-    candle.setMarkers(markers);
+    // de-dup markers at same time/position to avoid LW charts warnings
+    const seen = new Set();
+    const uniq = markers.filter(m => {
+      const k = m.time + '|' + m.position + '|' + m.text;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    uniq.sort((a,b)=>a.time-b.time);
+    if (markersRef.current) markersRef.current.setMarkers(uniq);
     chart.timeScale().fitContent();
   }, [bars, tradeRows]);
 
